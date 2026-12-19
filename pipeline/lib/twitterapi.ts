@@ -1,9 +1,8 @@
+import { requireEnv } from './cli';
 import type { NormalizedTweet } from './types';
 
-const BASE = 'https://api.twitterapi.io';
-
 /**
- * Thin client for twitterapi.io ($0.15/1k tweets, pay-as-you-go).
+ * Read-only client for timeline, search and hydration.
  *
  * CAVEAT: exact response field names were not verified against a live key when
  * this was written — normalizeTweet() maps every plausible spelling and is the
@@ -18,10 +17,20 @@ export class TwitterApiClient {
 	private minIntervalMs = 0;
 	private lastRequestAt = 0;
 
-	constructor(private apiKey: string) {}
+	static fromEnv(): TwitterApiClient {
+		if (process.env.VERDICT_PROVIDER === 'blipbird') {
+			return new TwitterApiClient(requireEnv('BLIPBIRD_API_KEY'), 'api.blipbird.com');
+		}
+		return new TwitterApiClient(requireEnv('TWITTERAPI_IO_KEY'));
+	}
+
+	constructor(
+		private apiKey: string,
+		private host: 'api.twitterapi.io' | 'api.blipbird.com' = 'api.twitterapi.io'
+	) {}
 
 	private async get(path: string, params: Record<string, string>): Promise<any> {
-		const url = new URL(BASE + path);
+		const url = new URL('https://' + this.host + path);
 		for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 
 		for (let attempt = 1; ; attempt++) {
@@ -31,7 +40,7 @@ export class TwitterApiClient {
 
 			let res: Response;
 			try {
-				res = await fetch(url, { headers: { 'X-API-Key': this.apiKey } });
+				res = await fetch(url, { redirect: 'error', headers: { 'X-API-Key': this.apiKey } });
 			} catch (err) {
 				// Network hiccup — transient by definition on a long backfill.
 				if (attempt <= 5) {
@@ -54,11 +63,11 @@ export class TwitterApiClient {
 				continue;
 			}
 			if (!res.ok) {
-				throw new Error(`twitterapi.io ${path} -> HTTP ${res.status}: ${await res.text()}`);
+				throw new Error(`${this.host} ${path} -> HTTP ${res.status}: ${await res.text()}`);
 			}
 			const json: any = await res.json();
 			if (json?.status && json.status !== 'success') {
-				throw new Error(`twitterapi.io ${path} -> status=${json.status}: ${json.msg ?? json.message ?? 'unknown error'}`);
+				throw new Error(`${this.host} ${path} -> status=${json.status}: ${json.msg ?? json.message ?? 'unknown error'}`);
 			}
 			// Return the FULL envelope: pagination fields (has_next_page/next_cursor)
 			// live at the top level, siblings of data — unwrapping here would lose them.
