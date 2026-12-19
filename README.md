@@ -58,6 +58,14 @@ bun run deploy
 Then add the four values from `.env.example` as GitHub Actions secrets and the
 `.github/workflows/poll.yml` cron takes over.
 
+For local polling and backfill after TwitterAPI.io shut down, set
+`VERDICT_PROVIDER=blipbird` and `BLIPBIRD_API_KEY` in `.env`. Keep the D1
+tweet ID checkpoint. Each run starts fresh provider pagination. Timeline
+and hydration are billed per returned post and advanced search has a separate
+rate. Even `--dry-run` reads live data. Use `bun test pipeline/twitterapi.test.ts`
+for an offline check. Clear the selector to restore legacy routing. The
+scheduled workflow would need both variables forwarded separately.
+
 > **Caveat — verify on first run:** the `twitterapi.io` response field names in
 > `pipeline/lib/twitterapi.ts#normalizeTweet` were written defensively from docs, not
 > verified against a live key. The `--dry-run` output makes it obvious if ids/handles/reply
@@ -90,8 +98,8 @@ a few dollars.
 
 | Thing | Cost |
 | --- | --- |
-| twitterapi.io polling (~75 verdicts/day × 3 tweets) | ~$1/mo |
-| One-time backfill (~27k tweets) | ~$4 |
+| Legacy twitterapi.io polling (~75 verdicts/day × 3 tweets) | ~$1/mo |
+| Legacy one-time backfill (~27k tweets) | ~$4 |
 | Cloudflare Workers + D1 | free tier |
 | GitHub Actions (public repo) | free |
 

@@ -6,7 +6,7 @@
  *   bun run pipeline/poll.ts --dry-run           # fetch + parse, print, write nothing
  *   bun run pipeline/poll.ts --max-pages=500 --ignore-cursor   # recent-window re-walk
  *
- * Env (see .env.example): TWITTERAPI_IO_KEY, CLOUDFLARE_ACCOUNT_ID,
+ * Env (see .env.example): selected X provider key, CLOUDFLARE_ACCOUNT_ID,
  * CLOUDFLARE_D1_DATABASE_ID, D1_API_TOKEN.
  *
  * Cursor safety: the cursor only advances when this run verifiably connected to
@@ -48,7 +48,7 @@ async function main() {
 	const ignoreCursor = boolArg('ignore-cursor');
 	const maxPages = intArg('max-pages', DEFAULT_MAX_PAGES);
 
-	const api = new TwitterApiClient(requireEnv('TWITTERAPI_IO_KEY'));
+	const api = TwitterApiClient.fromEnv();
 	// d1 is null exactly when --dry-run; `if (!d1)` below IS the dry-run branch.
 	const d1 = dryRun
 		? null

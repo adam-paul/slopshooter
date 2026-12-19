@@ -89,7 +89,7 @@ async function main() {
 	const until = dateArg('until', DEFAULT_UNTIL);
 	if (since >= until) throw new Error('--since must be before --until');
 
-	const api = new TwitterApiClient(requireEnv('TWITTERAPI_IO_KEY'));
+	const api = TwitterApiClient.fromEnv();
 	const d1 = dryRun
 		? null
 		: new D1HttpClient(
