@@ -28,14 +28,3 @@ export function intArg(name: string, fallback: number): number {
 	}
 	return n;
 }
-
-/** `--name=YYYY-MM-DD` parsed as a UTC date. */
-export function dateArg(name: string, fallback: string): Date {
-	const v = arg(name) ?? fallback;
-	if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
-		throw new Error(`Invalid value for --${name}: "${String(v)}" (expected YYYY-MM-DD)`);
-	}
-	const d = new Date(`${v}T00:00:00Z`);
-	if (Number.isNaN(d.getTime())) throw new Error(`Invalid date for --${name}: "${v}"`);
-	return d;
-}

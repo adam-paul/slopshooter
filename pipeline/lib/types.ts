@@ -2,7 +2,7 @@ export type { VerdictLabel } from '../../shared/verdicts';
 
 /**
  * Provider-agnostic tweet shape. All provider-specific field names are handled
- * in normalizeTweet() (twitterapi.ts) — nothing else in the pipeline should
+ * in normalizeTweet() (fxtwitter.ts) — nothing else in the pipeline should
  * ever touch a raw API payload.
  */
 export interface NormalizedTweet {
@@ -20,4 +20,9 @@ export interface NormalizedTweet {
 	quotedTweetId: string | null;
 	quotedAuthorHandle: string | null;
 	expandedUrls: string[];
+}
+
+/** What the ingest core needs from a data provider: hydration by tweet id. */
+export interface TweetSource {
+	tweetsByIds(ids: string[]): Promise<NormalizedTweet[]>;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { parseVerdictReply } from './lib/parser';
-import { parseTweetDate } from './lib/twitterapi';
+import { normalizeTweet, snowflakeToUnixSeconds } from './lib/fxtwitter';
 
 const UUID = 'c1bcb03f-bd5d-44c7-a410-922f3b808d1b';
 const HISTORY_URL = `https://www.pangram.com/history/${UUID}`;
@@ -236,24 +236,148 @@ describe('non-verdicts and drift', () => {
 	});
 });
 
-describe('parseTweetDate', () => {
-	test('ISO 8601', () => {
-		expect(parseTweetDate('2026-08-03T11:53:00.000Z')).toBe(1785757980);
-	});
+describe('Dec 2026 formats (verbatim, FxTwitter walk 2026-10-20..12-21)', () => {
+	const IMG = 'https://www.pangram.com/history/images/10505506-a36e-50ed-9bb4-3b53a2b90994';
 
-	test('legacy Twitter format matches its ISO equivalent', () => {
-		expect(parseTweetDate('Wed Oct 10 20:19:24 +0000 2018')).toBe(
-			Math.floor(Date.parse('2018-10-10T20:19:24Z') / 1000)
+	test('"entire text is AI-assisted." is mix', () => {
+		const r = parseVerdictReply(
+			'@blondesnmoney @DeItaone We believe that this entire text is AI-assisted.\n\nhttps://www.pangram.com/history/e1aef724-ce4c-42e1-aedf-235a25c700a9',
+			[]
 		);
+		expect(r.kind).toBe('verdict');
+		if (r.kind === 'verdict') {
+			expect(r.label).toBe('mix');
+			expect(r.historyUuid).toBe('e1aef724-ce4c-42e1-aedf-235a25c700a9');
+		}
 	});
 
-	test('unix epoch passthrough (seconds and milliseconds)', () => {
-		expect(parseTweetDate(1785757980)).toBe(1785757980);
-		expect(parseTweetDate(1785757980000)).toBe(1785757980);
+	test('new short-text disclaimer wording sets the flag', () => {
+		const r = parseVerdictReply(
+			'@sbalujaish @Oneport_ We believe that this entire text is human-written.\n\nhttps://www.pangram.com/history/1cbec5bf-f6e7-40ed-9886-fd324fa6d9c6\n\nText under 100 words may be less accurate.',
+			[]
+		);
+		expect(r.kind).toBe('verdict');
+		if (r.kind === 'verdict') {
+			expect(r.label).toBe('human');
+			expect(r.shortTextDisclaimer).toBe(true);
+		}
 	});
 
-	test('garbage returns 0, never throws', () => {
-		expect(parseTweetDate('not a date')).toBe(0);
-		expect(parseTweetDate(undefined)).toBe(0);
+	test('single image-only check is excluded as image, not dropped as non-verdict', () => {
+		const r = parseVerdictReply(
+			`@fxxbxr @fff_tt3 Pangram classified this image as Likely AI. Confidence: Medium.\n\n${IMG}`,
+			[]
+		);
+		expect(r).toEqual({ kind: 'image' });
+	});
+
+	test('multi-image thread continuation (no mentions) is image', () => {
+		const r = parseVerdictReply(
+			'Image 1: Likely No AI\nhttps://www.pangram.com/history/images/22097d83-d551-518d-acb0-34c2ba8b3320\n\nImage 2: Likely AI\nhttps://www.pangram.com/history/images/825e7333-9756-56d3-a9a4-c58b1975f8d4',
+			[]
+		);
+		expect(r).toEqual({ kind: 'image' });
+	});
+
+	test('text verdict + image line keeps the text verdict and its uuid', () => {
+		const r = parseVerdictReply(
+			`@uncuredbreach @JBMason We believe that this text is a mix of AI and human-written content.\n\nhttps://www.pangram.com/history/5b1b4811-5622-463d-8e53-444026d66509\n\nPangram classified this image as Unsure. Confidence: Low.\n\n${IMG}`,
+			[]
+		);
+		expect(r.kind).toBe('verdict');
+		if (r.kind === 'verdict') {
+			expect(r.label).toBe('mix');
+			expect(r.historyUuid).toBe('5b1b4811-5622-463d-8e53-444026d66509');
+		}
+	});
+
+	test('image line BEFORE the text verdict (t.co form) still parses the text verdict', () => {
+		const r = parseVerdictReply(
+			'@a @b Pangram classified this image as Fully AI. Confidence: High.\n\nhttps://t.co/img1\n\nWe believe that this entire text is AI.\n\nhttps://t.co/txt1',
+			['https://www.pangram.com/history/images/9ee82c94-0000-5000-8000-000000000000', HISTORY_URL]
+		);
+		expect(r.kind).toBe('verdict');
+		if (r.kind === 'verdict') {
+			expect(r.label).toBe('ai');
+			expect(r.historyUuid).toBe(UUID);
+		}
+	});
+
+	test('trailing "Text truncated to N words." line sets truncated (verbatim, tweet 2116321092931342544)', () => {
+		const r = parseVerdictReply(
+			'@ChristlessCons @RobertKennedyJr We believe that this entire text is human-written.\n\nhttps://www.pangram.com/history/5a67761b-1970-4b4c-9d52-811175b3324d\nText truncated to 2500 words.',
+			[]
+		);
+		expect(r.kind).toBe('verdict');
+		if (r.kind === 'verdict') {
+			expect(r.label).toBe('human');
+			expect(r.truncated).toBe(true);
+		}
+	});
+
+	test('image link with unknown wording is quarantined (drift alarm)', () => {
+		const r = parseVerdictReply(`@a Image verdict: 93% synthetic\n\n${IMG}`, []);
+		expect(r.kind).toBe('unrecognized');
+	});
+});
+
+describe('FxTwitter normalizeTweet', () => {
+	// Trimmed from api.fxtwitter.com/2/profile/pangram/statuses, 2026-12-21.
+	const verdict = {
+		type: 'status',
+		id: '2134838602550964309',
+		text: '@jagger___ @mattvanswol We believe that this text is a mix of AI, AI-assisted, and human-written content.\n\nhttps://www.pangram.com/history/ac9920e3-941c-44b4-a064-81b29cd59da4',
+		raw_text: {
+			text: '@jagger___ @mattvanswol We believe that this text is a mix of AI, AI-assisted, and human-written content.\n\nhttps://t.co/YbHl3pzW4F https://t.co/D6Wbva8SYb',
+			facets: [
+				{ type: 'mention', indices: [0, 10], original: 'jagger___', id: '800581798677729280' },
+				{ type: 'mention', indices: [11, 23], original: 'mattvanswol', id: '1244068896157708289' },
+				{
+					type: 'url',
+					indices: [107, 130],
+					original: 'https://t.co/YbHl3pzW4F',
+					replacement: 'https://www.pangram.com/history/ac9920e3-941c-44b4-a064-81b29cd59da4'
+				},
+				{ type: 'media', indices: [131, 154], id: '2134838600814489600', original: 'https://t.co/D6Wbva8SYb' }
+			]
+		},
+		author: { screen_name: 'pangram', id: '1706455927531147264' },
+		created_timestamp: 1797820160,
+		replying_to: { screen_name: 'jagger___', status: '2134838491963859243' },
+		quote: { id: '2134725290819461327', author: { screen_name: 'mattvanswol' } }
+	};
+
+	test('maps reply target, tagger id from the matching mention facet, and expanded urls', () => {
+		const t = normalizeTweet(verdict);
+		expect(t).toEqual({
+			id: '2134838602550964309',
+			text: verdict.text,
+			createdAt: 1797820160,
+			createdAtDerived: false,
+			authorId: '1706455927531147264',
+			authorHandle: 'pangram',
+			inReplyToTweetId: '2134838491963859243',
+			inReplyToUserId: '800581798677729280',
+			inReplyToHandle: 'jagger___',
+			quotedTweetId: '2134725290819461327',
+			quotedAuthorHandle: 'mattvanswol',
+			expandedUrls: ['https://www.pangram.com/history/ac9920e3-941c-44b4-a064-81b29cd59da4']
+		});
+		const r = parseVerdictReply(t.text, t.expandedUrls);
+		expect(r.kind === 'verdict' && r.label).toBe('mix');
+	});
+
+	test('empty strings become null, so the summons fallback still fires', () => {
+		const t = normalizeTweet({ id: '1', text: '', replying_to: { screen_name: '', status: '' }, author: {} });
+		expect(t.inReplyToHandle).toBeNull();
+		expect(t.inReplyToTweetId).toBeNull();
+		expect(t.inReplyToUserId).toBeNull();
+	});
+
+	test('missing timestamp falls back to the snowflake time', () => {
+		const t = normalizeTweet({ id: '2134838602550964309', text: '' });
+		expect(t.createdAtDerived).toBe(true);
+		expect(t.createdAt).toBe(snowflakeToUnixSeconds('2134838602550964309'));
+		expect(Math.abs(t.createdAt - 1797820160)).toBeLessThanOrEqual(1);
 	});
 });

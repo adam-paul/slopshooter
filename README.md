@@ -14,7 +14,7 @@ GitHub Actions (cron */15)                        Cloudflare
 ┌──────────────────────────────┐          ┌─────────────────────────┐
 │ pipeline/poll.ts (Bun)       │  D1 HTTP │  D1 (sqlite)            │
 │  poll @pangram replies       │─────────▶│  verdicts / quarantine  │
-│  via twitterapi.io           │   API    │  ingest_state           │
+│  via FxTwitter (free)        │   API    │  ingest_state           │
 │  → parse verdict template    │          └───────────┬─────────────┘
 │  → hydrate summons + checked │                      │ binding
 │    post (tagger attribution) │          ┌───────────▼─────────────┐
@@ -46,22 +46,22 @@ bunx wrangler d1 create slopshooter
 # 2. Apply migrations (migrations/ is generated from src/lib/server/db/schema.ts)
 bun run db:migrate:remote
 
-# 3. Verify the twitterapi.io field mapping before writing anything (see caveat below)
-cp .env.example .env   # fill in keys
-bun run poll -- --dry-run
+# 3. Check the FxTwitter fetch + parse before writing anything (needs no keys)
+bun run poll -- --dry-run --max-pages=2
+cp .env.example .env   # fill in the D1 values
 
 # 4. First real ingest + deploy
 bun run poll
 bun run deploy
 ```
 
-Then add the four values from `.env.example` as GitHub Actions secrets and the
+Then add the three values from `.env.example` as GitHub Actions secrets and the
 `.github/workflows/poll.yml` cron takes over.
 
-> **Caveat — verify on first run:** the `twitterapi.io` response field names in
-> `pipeline/lib/twitterapi.ts#normalizeTweet` were written defensively from docs, not
-> verified against a live key. The `--dry-run` output makes it obvious if ids/handles/reply
-> fields aren't coming through; fix them in `normalizeTweet()` only.
+> **Data source:** tweets come from FxTwitter's free, keyless public API
+> (`api.fxtwitter.com/2`), which runs on FxEmbed's own X account pool and can stop without
+> notice. Its field mapping lives in `pipeline/lib/fxtwitter.ts#normalizeTweet` only.
+> (twitterapi.io, the original paid source, shut down on 2026-12-19.)
 
 ## Local dev
 
@@ -79,27 +79,24 @@ deployed site reads), or point `--dry-run` output wherever you like.
 bun run poll -- --ignore-cursor --max-pages=500
 ```
 
-walks the timeline as far as the provider allows. X timelines historically cap around the
-most recent ~3,200 statuses; the bot has ~9.4k lifetime statuses (~8.9k verdicts, first one
-2025-12-29). For the full corpus, options: twitterapi.io advanced search
-(`from:pangram`), or seed tweet ids from the Wayback CDX index (~2,000 archived bot-status
-URLs). Both are documented in docs/RESEARCH.md §4. At ~$0.15/1k tweets the whole corpus is
-a few dollars.
+walks the timeline as far as FxTwitter allows — the last ~3,200 statuses, about three months. For anything
+older, `bun run backfill` sweeps the Wayback CDX index for archived bot-status URLs and
+hydrates the ids the database lacks through FxTwitter. Coverage is only what the archive
+captured.
 
 ## Costs
 
 | Thing | Cost |
 | --- | --- |
-| twitterapi.io polling (~75 verdicts/day × 3 tweets) | ~$1/mo |
-| One-time backfill (~27k tweets) | ~$4 |
+| FxTwitter (tweets) | free |
 | Cloudflare Workers + D1 | free tier |
 | GitHub Actions (public repo) | free |
 
 ## Stats & framing
 
-- **Hit rate** = share of a tagger's checks that came back "fully AI". Mixed verdicts count
-  as their own column, not as hits. Minimum 5 checks to rank.
+- **Score** = average over a tagger's checks of AI = 1, Mixed = ½, Human = 0 (`scoreOf` in
+  `src/lib/format.ts`). Minimum 5 checks to rank.
 - This measures **agreement with Pangram**, not ground truth — Pangram has documented false
-  positives, especially on short text (the bot's own sub-75-word disclaimer is stored per
-  row as `short_text_disclaimer`). The UI says so.
+  positives, especially on short text (the bot's own short-text disclaimer is stored per
+  row as `short_text_disclaimer`).
 - Taggers are scored, never the authors of checked posts.

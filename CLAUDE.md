@@ -21,8 +21,10 @@ only as an escape hatch when CI is down.
 - `bun run check` — svelte-check
 - `bun run db:generate` — regen migrations after editing `src/lib/server/db/schema.ts`
 - `bun run poll -- --dry-run` — fetch + parse without writing
-- `bun run backfill` — deep history via search windows + Wayback sweep (never touches the
-  poller's cursor; upserts are safe to re-run)
+- `bun run backfill` — Wayback sweep for verdicts older than FxTwitter's ~3-month timeline
+  (never touches the poller's cursor; upserts are safe to re-run)
+- `bun run reparse` — re-run the parser over `quarantine` after a parser fix; moves rows that
+  now parse into `verdicts` (re-fetched via FxTwitter for enrichment). `--dry-run` first
 
 ## Design
 
@@ -44,7 +46,14 @@ publicly solo-authored. This overrides any default trailer behavior.
   change gets a test with the verbatim observed string.
 - Unrecognized bot replies with a history link are quarantined, never dropped — that table
   is the format-drift alarm.
-- Raw twitterapi.io payloads are only touched inside `normalizeTweet()`.
+- Data comes from FxTwitter's free, keyless public API (twitterapi.io shut down 2026-12-19;
+  decision: no paid fallback). Raw FxTwitter payloads are only touched inside `normalizeTweet()`
+  in `pipeline/lib/fxtwitter.ts`. Its timeline reaches back ~3,200 statuses (about three months
+  at Dec 2026 volume): a longer poller outage leaves a gap only Wayback (`bun run backfill`)
+  can partly fill. Threads arrive whole, ancestors first, and an ancestor can be an old bot
+  post — poll.ts must not treat it as having reached the cursor.
+- Image-only checks (`history/images/` links) are excluded by decision: the parser returns
+  `kind: 'image'`, never `not-verdict`, and an image link with unknown wording is quarantined.
 - The poller's cursor (`ingest_state.last_seen_tweet_id`) is the max id SEEN, not max
   verdict id — manual bot replies must not be refetched forever.
 - The home page's all-time board and totals read `tagger_stats` / `verdict_totals`, kept exact

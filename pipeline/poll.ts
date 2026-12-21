@@ -6,16 +6,17 @@
  *   bun run pipeline/poll.ts --dry-run           # fetch + parse, print, write nothing
  *   bun run pipeline/poll.ts --max-pages=500 --ignore-cursor   # recent-window re-walk
  *
- * Env (see .env.example): TWITTERAPI_IO_KEY, CLOUDFLARE_ACCOUNT_ID,
- * CLOUDFLARE_D1_DATABASE_ID, D1_API_TOKEN.
+ * Data comes from FxTwitter's free, keyless public API (pipeline/lib/fxtwitter.ts).
+ * Env (see .env.example): CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID,
+ * D1_API_TOKEN — none needed for --dry-run.
  *
  * Cursor safety: the cursor only advances when this run verifiably connected to
  * the previous one (reached the stored cursor while paging). If --max-pages is
  * exhausted first, rows are still written (inserts dedupe) but the cursor stays
  * put and the run emits a coverage-gap annotation.
  *
- * The timeline surface only reaches X's most recent ~3,200 statuses; for the
- * deep history use pipeline/backfill.ts (search windows + Wayback sweep).
+ * FxTwitter's timeline reaches back ~3,200 statuses (about three months at
+ * Dec 2026 volume); for older gaps use pipeline/backfill.ts (Wayback sweep).
  */
 import { boolArg, intArg, requireEnv } from './lib/cli';
 import { D1HttpClient } from './lib/d1';
@@ -23,6 +24,7 @@ import {
 	BOT_HANDLE,
 	hydrateAndResolve,
 	logDriftWarning,
+	uniqueIds,
 	printRows,
 	writeQuarantine,
 	writeVerdicts,
@@ -30,7 +32,7 @@ import {
 	type Quarantined
 } from './lib/ingest';
 import { parseVerdictReply } from './lib/parser';
-import { TwitterApiClient } from './lib/twitterapi';
+import { FxTwitterClient } from './lib/fxtwitter';
 
 const CURSOR_KEY = 'last_seen_tweet_id';
 /** Safety valve, not a target: incremental runs stop at the cursor long before this. */
@@ -48,7 +50,7 @@ async function main() {
 	const ignoreCursor = boolArg('ignore-cursor');
 	const maxPages = intArg('max-pages', DEFAULT_MAX_PAGES);
 
-	const api = new TwitterApiClient(requireEnv('TWITTERAPI_IO_KEY'));
+	const api = new FxTwitterClient();
 	// d1 is null exactly when --dry-run; `if (!d1)` below IS the dry-run branch.
 	const d1 = dryRun
 		? null
@@ -73,22 +75,29 @@ async function main() {
 	const pending: PendingVerdict[] = [];
 	const quarantined: Quarantined[] = [];
 	let skipped = 0;
+	let images = 0;
 	let pages = 0;
 	let cursor: string | undefined;
 	let reachedCursor = false;
 	let maxSeenId: string | null = null;
 
 	while (pages < maxPages && !reachedCursor) {
-		const { tweets, nextCursor } = await api.userLastTweets(BOT_HANDLE, cursor);
+		const { tweets, nextCursor } = await api.userReplies(BOT_HANDLE, cursor);
 		if (tweets.length === 0) break;
 		pages++;
 
+		// FxTwitter returns each thread whole — its ancestors (checked post,
+		// summons) first, the timeline entry last — and orders threads by that
+		// last entry, newest first. Ancestors can be OLD bot posts (a promo tweet
+		// someone summoned the bot under), so only a bot post that nothing on the
+		// page replies to or quotes proves the walk has reached the cursor.
+		const ancestors = new Set(uniqueIds(tweets.flatMap((t) => [t.inReplyToTweetId, t.quotedTweetId])));
 		for (const t of tweets) {
 			if (!t.id) continue;
 			// Timeline can include retweets; verdicts only ever come from the bot itself.
 			if (t.authorHandle && t.authorHandle.toLowerCase() !== BOT_HANDLE) continue;
 			if (sinceId && cmpIds(t.id, sinceId) <= 0) {
-				reachedCursor = true;
+				if (!ancestors.has(t.id)) reachedCursor = true;
 				continue;
 			}
 			if (maxSeenId === null || cmpIds(t.id, maxSeenId) > 0) maxSeenId = t.id;
@@ -96,6 +105,7 @@ async function main() {
 			const parsed = parseVerdictReply(t.text, t.expandedUrls);
 			if (parsed.kind === 'verdict') pending.push({ tweet: t, parsed });
 			else if (parsed.kind === 'unrecognized') quarantined.push({ tweet: t, reason: parsed.reason });
+			else if (parsed.kind === 'image') images++;
 			else skipped++;
 		}
 
@@ -108,7 +118,7 @@ async function main() {
 	const coverageComplete = sinceId === null || reachedCursor;
 
 	console.log(
-		`Fetched ${pages} page(s): ${pending.length} verdict(s), ${quarantined.length} quarantined, ${skipped} non-verdict tweet(s) skipped.`
+		`Fetched ${pages} page(s): ${pending.length} verdict(s), ${quarantined.length} quarantined, ${images} image-only check(s) excluded, ${skipped} non-verdict tweet(s) skipped.`
 	);
 
 	// ---- 2. Hydrate, resolve; dry-run printing and D1 are two sinks for the same rows. ----

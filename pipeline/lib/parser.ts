@@ -11,9 +11,23 @@ export type ParseResult =
 			shortTextDisclaimer: boolean;
 	  }
 	| { kind: 'unrecognized'; reason: string }
+	/** Image-only check. Excluded from scoring by decision (2026-12-20), not drift. */
+	| { kind: 'image' }
 	| { kind: 'not-verdict' };
 
 const HISTORY_URL_RE = /pangram\.com\/history\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
+const IMAGE_HISTORY_RE = /pangram\.com\/history\/images\/[0-9a-fA-F-]{36}/;
+
+/**
+ * Image checks (since ~2026-09-22; Pangram Image 1.0) are one line per image,
+ * either "Pangram classified this image as Likely AI. Confidence: Medium." or,
+ * for several images, "Image 3: Partially AI". They link history/images/{uuid},
+ * which HISTORY_URL_RE deliberately does not match. A reply may carry a text
+ * verdict plus image lines; the image lines are stripped and the text verdict
+ * stands. Image verdicts themselves are excluded from the site.
+ */
+const IMAGE_LINE_RE = /^(?:Pangram classified this image as [^\n]+|Image \d+: [^\n]+)$/gm;
+const URL_LINE_RE = /^\s*https?:\/\/\S+\s*$/gm;
 
 /**
  * Every template the bot has used, Dec 2025 – Aug 2026 (all observed in the
@@ -29,6 +43,7 @@ const HISTORY_URL_RE = /pangram\.com\/history\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0
  *                  "We believe that this entire text is a mix of AI and human-written content."
  *                  "We believe this text is mainly AI, with some human-written content."
  *                  (note: no "that" in the graded-mix variant, observed 2026-08-08)
+ *   Dec 2026:      "We believe that this entire text is AI-assisted."
  *
  * ORDER MATTERS: mixed-verdict patterns must precede the plain AI pattern, or
  * "AI-assisted, but not fully AI-generated" would be misread as 'ai'.
@@ -39,7 +54,7 @@ const TEMPLATES: Array<{ re: RegExp; label: VerdictLabel }> = [
 	// "a mix of <components> content", "<mainly|primarily> X with some Y content
 	// (detected)", "<lightly|moderately> AI-assisted, but not fully AI-generated".
 	// Anything enumerating a blend is 'mix'.
-	{ re: /^We (?:believe|are confident) that this (?:document|entire text|text) is (?:lightly |moderately |heavily )?AI-assisted, but not fully AI-generated\b/, label: 'mix' },
+	{ re: /^We (?:believe|are confident) that this (?:document|entire text|text) is (?:lightly |moderately |heavily )?AI-assisted(?:, but not fully AI-generated)?\b/, label: 'mix' },
 	{ re: /^We (?:believe|are confident) (?:that )?(?:this|the) (?:document|entire text|text) (?:is|contains) a mix of [^.\n]*\bcontent\b/, label: 'mix' },
 	{ re: /^We (?:believe|are confident) (?:that )?(?:this|the) (?:document|entire text|text) is (?:mainly|primarily|mostly|largely) [^.\n]*\bwith (?:some|a) [^.\n]*\bcontent(?: detected)?\b/, label: 'mix' },
 	{ re: /^We (?:believe|are confident) that this (?:document|entire text|text) is (?:fully )?AI(?:-generated)?\.?(?:\s|$)/, label: 'ai' },
@@ -56,11 +71,14 @@ const TEMPLATES: Array<{ re: RegExp; label: VerdictLabel }> = [
 ];
 
 const TRUNCATED_PREFIX_RE = /^Truncated to [\d,]+ words\.\s*/;
+// By Oct 2026 truncation can also come as a trailing line: "Text truncated to 2500 words."
+const TRUNCATED_LINE_RE = /(?:^|\n)Text truncated to [\d,]+ words\./;
 const IMAGE_PREFIX_RE = /^Extracted [\d,]+ words? from the image\.\s*/;
 // Observed live 2026-08-08 (tweet 2086150647448031518): the bot also extracts
 // article text from URLs — "Extracted 5296 words from the link."
 const LINK_PREFIX_RE = /^Extracted [\d,]+ words? from the link\.\s*/;
-const DISCLAIMER_RE = /Disclaimer: For text under \d+ words/;
+// Aug 2026: "Disclaimer: For text under 75 words, …"; by Dec 2026: "Text under 100 words may be less accurate."
+const DISCLAIMER_RE = /Disclaimer: For text under \d+ words|Text under \d+ words may be less accurate/;
 
 /**
  * Classify one @pangram reply.
@@ -69,6 +87,7 @@ const DISCLAIMER_RE = /Disclaimer: For text under \d+ words/;
  * - 'unrecognized':  links a pangram.com/history page but matches no template —
  *                    this is the FORMAT-DRIFT ALARM; callers must quarantine it,
  *                    never drop it.
+ * - 'image':         image-only check (no text verdict); excluded by decision.
  * - 'not-verdict':   manual/announcement tweet; safe to ignore.
  */
 export function parseVerdictReply(text: string, expandedUrls: string[] = []): ParseResult {
@@ -78,8 +97,12 @@ export function parseVerdictReply(text: string, expandedUrls: string[] = []): Pa
 
 	const historyUuid = extractHistoryUuid(text, expandedUrls);
 
-	// Strip the X reply prefix (leading @mentions).
-	let body = text.replace(/^(?:@\w{1,15}\s+)+/, '').trim();
+	// Strip the X reply prefix (leading @mentions), then any image-check lines
+	// and the bare link lines that follow them, so a text verdict that comes
+	// after an image line still matches the start-anchored templates.
+	const replyBody = text.replace(/^(?:@\w{1,15}\s+)+/, '').trim();
+	const hasImageLines = new RegExp(IMAGE_LINE_RE.source, 'm').test(replyBody);
+	let body = replyBody.replace(IMAGE_LINE_RE, '').replace(URL_LINE_RE, '').trim();
 
 	let truncated = false;
 	let fromImage = false;
@@ -112,7 +135,7 @@ export function parseVerdictReply(text: string, expandedUrls: string[] = []): Pa
 				kind: 'verdict',
 				label,
 				historyUuid,
-				truncated,
+				truncated: truncated || TRUNCATED_LINE_RE.test(body),
 				fromImage,
 				fromLink,
 				shortTextDisclaimer: DISCLAIMER_RE.test(body)
@@ -122,6 +145,12 @@ export function parseVerdictReply(text: string, expandedUrls: string[] = []): Pa
 
 	if (historyUuid !== null) {
 		return { kind: 'unrecognized', reason: 'history link present but no known verdict template' };
+	}
+	const hasImageLink = [...expandedUrls, text].some((c) => IMAGE_HISTORY_RE.test(c ?? ''));
+	if (hasImageLines && body === '') return { kind: 'image' };
+	if (hasImageLines || hasImageLink) {
+		// An image link with wording we don't know is drift too: quarantine it.
+		return { kind: 'unrecognized', reason: 'image history link present but no known image-check wording' };
 	}
 	return { kind: 'not-verdict' };
 }

@@ -32,23 +32,23 @@ jobs:
     timeout-minutes: 60
     steps:
       # Three-state gate, before checkout (it needs nothing from the tree):
-      #   all four secrets absent -> green skip on cron (fresh repo, no alarm spam)
-      #   some but not all        -> RED, naming the missing ones
-      #   all four present        -> run
+      #   all three secrets absent -> green skip on cron (fresh repo, no alarm spam)
+      #   some but not all         -> RED, naming the missing ones
+      #   all three present        -> run
+      # (The data source, FxTwitter, needs no key.)
       # Manual dispatch never skips silently — incomplete config is red there too.
       # Whitespace-only values count as absent (a stray newline from `gh secret set`
       # would otherwise pass here and 401 downstream).
       - name: Gate on secrets
         id: gate
         env:
-          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           D1_API_TOKEN: ${{ secrets.D1_API_TOKEN }}
         run: |
           missing=()
           present=()
-          for name in TWITTERAPI_IO_KEY CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_D1_DATABASE_ID D1_API_TOKEN; do
+          for name in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_D1_DATABASE_ID D1_API_TOKEN; do
             val="${!name}"
             if [ -z "${val//[[:space:]]/}" ]; then missing+=("$name"); else present+=("$name"); fi
           done
@@ -58,9 +58,9 @@ jobs:
             # truthy in Actions expressions if a future step tested it bare.
             echo "run=true" >> "$GITHUB_OUTPUT"
           elif [ "${#present[@]}" -eq 0 ] && [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            echo "::notice title=Poll skipped::No secrets configured yet — add the four secrets from .env.example (Settings -> Secrets and variables -> Actions) to enable polling."
+            echo "::notice title=Poll skipped::No secrets configured yet — add the three secrets from .env.example (Settings -> Secrets and variables -> Actions) to enable polling."
           else
-            echo "::error title=Poll misconfigured::Missing secret(s): ${missing[*]}. Present: ${present[*]:-none}. All four secrets from .env.example are required."
+            echo "::error title=Poll misconfigured::Missing secret(s): ${missing[*]}. Present: ${present[*]:-none}. All three secrets from .env.example are required."
             exit 1
           fi
       - uses: actions/checkout@v4
@@ -78,13 +78,12 @@ jobs:
       - name: Poll @pangram and write verdicts to D1
         if: steps.gate.outputs.run == 'true'
         env:
-          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           D1_API_TOKEN: ${{ secrets.D1_API_TOKEN }}
           # Passed via env, expanded by bash — never interpolate ${{ inputs.* }}
           # into the script text (expression expansion happens before bash parses,
-          # i.e. script injection with all four secrets in scope).
+          # i.e. script injection with all three secrets in scope).
           ARGS: ${{ inputs.args }}
         # $ARGS deliberately unquoted: it is a whitespace-separated flag list.
         run: bun run pipeline/poll.ts $ARGS

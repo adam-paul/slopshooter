@@ -8,7 +8,6 @@ Sources: GitHub repo adam-paul/slopshooter (data model + copy); the canonical de
 - Tone: deadpan, dry, a little self-aware. "That’s pretty much it." · "Five tags before you’re ranked." · "sample data — the live feed hooks up soon" · "live-ish"
 - No emoji, ever. No exclamation marks. Sentence case for prose; lowercase for mono microcopy; UPPERCASE for mono labels and display headlines.
 - Handles always render as @handle links. Direct "you" address in rules.
-- Always the honesty footer: verdicts are a detector’s opinion, not ground truth.
 
 ## Visual foundations
 - Ground: near-black blue-greys (--bg-0 page, --bg-1 recessed panels). One page background per screen.

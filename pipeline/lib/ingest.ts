@@ -5,8 +5,7 @@
  */
 import type { D1HttpClient } from './d1';
 import { parseVerdictReply } from './parser';
-import type { TwitterApiClient } from './twitterapi';
-import type { NormalizedTweet, VerdictLabel } from './types';
+import type { NormalizedTweet, TweetSource, VerdictLabel } from './types';
 
 export const BOT_HANDLE = 'pangram';
 
@@ -125,7 +124,7 @@ export function resolveRow(
  * row. Emits the snowflake-derived-date warning as it goes.
  */
 export async function hydrateAndResolve(
-	api: TwitterApiClient,
+	api: TweetSource,
 	pending: PendingVerdict[]
 ): Promise<VerdictRow[]> {
 	const summonsMap = new Map(
