@@ -32,11 +32,18 @@ import {
 	type Quarantined
 } from './lib/ingest';
 import { parseVerdictReply } from './lib/parser';
-import { FxTwitterClient } from './lib/fxtwitter';
+import { FxTwitterClient, SourceUnavailableError } from './lib/fxtwitter';
 
 const CURSOR_KEY = 'last_seen_tweet_id';
 /** Safety valve, not a target: incremental runs stop at the cursor long before this. */
 const DEFAULT_MAX_PAGES = 50;
+/**
+ * FxTwitter outages end a run as a warning, not a failure, while the last
+ * ingest is younger than this — the cursor doesn't move, so the next good run
+ * catches up. Past it the run fails, so a long outage still alarms. (The bot
+ * posts ~50 verdicts a day, so a day with no ingest means polling is down.)
+ */
+const STALE_AFTER_SECONDS = 24 * 3600;
 
 /** Compare two decimal snowflake ids. */
 function cmpIds(a: string, b: string): number {
@@ -75,14 +82,30 @@ async function main() {
 	const pending: PendingVerdict[] = [];
 	const quarantined: Quarantined[] = [];
 	let skipped = 0;
-	let images = 0;
+	let media = 0;
 	let pages = 0;
 	let cursor: string | undefined;
 	let reachedCursor = false;
 	let maxSeenId: string | null = null;
 
 	while (pages < maxPages && !reachedCursor) {
-		const { tweets, nextCursor } = await api.userReplies(BOT_HANDLE, cursor);
+		let page: Awaited<ReturnType<typeof api.userReplies>>;
+		try {
+			page = await api.userReplies(BOT_HANDLE, cursor);
+		} catch (err) {
+			if (!(err instanceof SourceUnavailableError) || !d1) throw err;
+			const [{ last }] = await d1.query<{ last: number | null }>('SELECT MAX(ingested_at) last FROM verdicts');
+			const age = last == null ? Infinity : Math.floor(Date.now() / 1000) - last;
+			const ageText = Number.isFinite(age) ? `${Math.round(age / 3600)}h` : 'unknown';
+			if (age < STALE_AFTER_SECONDS) {
+				// Nothing written, cursor untouched: the next good run catches up.
+				console.log(`::warning title=FxTwitter unavailable::${err.message}. Skipping this run; last ingest ${ageText} ago.`);
+				return;
+			}
+			console.log(`::error title=FxTwitter down::${err.message}. Last ingest ${ageText} ago (over ${STALE_AFTER_SECONDS / 3600}h).`);
+			throw err;
+		}
+		const { tweets, nextCursor } = page;
 		if (tweets.length === 0) break;
 		pages++;
 
@@ -105,7 +128,7 @@ async function main() {
 			const parsed = parseVerdictReply(t.text, t.expandedUrls);
 			if (parsed.kind === 'verdict') pending.push({ tweet: t, parsed });
 			else if (parsed.kind === 'unrecognized') quarantined.push({ tweet: t, reason: parsed.reason });
-			else if (parsed.kind === 'image') images++;
+			else if (parsed.kind === 'media') media++;
 			else skipped++;
 		}
 
@@ -118,7 +141,7 @@ async function main() {
 	const coverageComplete = sinceId === null || reachedCursor;
 
 	console.log(
-		`Fetched ${pages} page(s): ${pending.length} verdict(s), ${quarantined.length} quarantined, ${images} image-only check(s) excluded, ${skipped} non-verdict tweet(s) skipped.`
+		`Fetched ${pages} page(s): ${pending.length} verdict(s), ${quarantined.length} quarantined, ${media} image/video-only check(s) excluded, ${skipped} non-verdict tweet(s) skipped.`
 	);
 
 	// ---- 2. Hydrate, resolve; dry-run printing and D1 are two sinks for the same rows. ----

@@ -52,8 +52,12 @@ publicly solo-authored. This overrides any default trailer behavior.
   at Dec 2026 volume): a longer poller outage leaves a gap only Wayback (`bun run backfill`)
   can partly fill. Threads arrive whole, ancestors first, and an ancestor can be an old bot
   post — poll.ts must not treat it as having reached the cursor.
-- Image-only checks (`history/images/` links) are excluded by decision: the parser returns
-  `kind: 'image'`, never `not-verdict`, and an image link with unknown wording is quarantined.
+- FxTwitter's timeline route answers spurious 404s (FxEmbed #2877, since ~2026-12-19). The
+  client retries them; if it still fails, poll.ts ends the run as a warning (nothing written,
+  cursor untouched) unless the newest `ingested_at` is over 24h old, when it fails red.
+- Image/video-only checks (`history/images/`, `history/video/` links) are excluded by decision:
+  the parser returns `kind: 'media'`, never `not-verdict`, and a media link with unknown
+  wording is quarantined.
 - The poller's cursor (`ingest_state.last_seen_tweet_id`) is the max id SEEN, not max
   verdict id — manual bot replies must not be refetched forever.
 - The home page's all-time board and totals read `tagger_stats` / `verdict_totals`, kept exact

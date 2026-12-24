@@ -263,20 +263,20 @@ describe('Dec 2026 formats (verbatim, FxTwitter walk 2026-10-20..12-21)', () => 
 		}
 	});
 
-	test('single image-only check is excluded as image, not dropped as non-verdict', () => {
+	test('single image-only check is excluded as media, not dropped as non-verdict', () => {
 		const r = parseVerdictReply(
 			`@fxxbxr @fff_tt3 Pangram classified this image as Likely AI. Confidence: Medium.\n\n${IMG}`,
 			[]
 		);
-		expect(r).toEqual({ kind: 'image' });
+		expect(r).toEqual({ kind: 'media' });
 	});
 
-	test('multi-image thread continuation (no mentions) is image', () => {
+	test('multi-image thread continuation (no mentions) is media', () => {
 		const r = parseVerdictReply(
 			'Image 1: Likely No AI\nhttps://www.pangram.com/history/images/22097d83-d551-518d-acb0-34c2ba8b3320\n\nImage 2: Likely AI\nhttps://www.pangram.com/history/images/825e7333-9756-56d3-a9a4-c58b1975f8d4',
 			[]
 		);
-		expect(r).toEqual({ kind: 'image' });
+		expect(r).toEqual({ kind: 'media' });
 	});
 
 	test('text verdict + image line keeps the text verdict and its uuid', () => {
@@ -317,6 +317,67 @@ describe('Dec 2026 formats (verbatim, FxTwitter walk 2026-10-20..12-21)', () => 
 
 	test('image link with unknown wording is quarantined (drift alarm)', () => {
 		const r = parseVerdictReply(`@a Image verdict: 93% synthetic\n\n${IMG}`, []);
+		expect(r.kind).toBe('unrecognized');
+	});
+});
+
+describe('compact label format (verbatim, ~2026-12-22 onward)', () => {
+	const cases: Array<[string, string, 'ai' | 'mix' | 'human', boolean]> = [
+		[
+			'Text: Fully AI + image line',
+			'@funplings @SamiSoulFox Text: Fully AI\nhttps://www.pangram.com/history/10213e1e-b540-438d-b5ec-ae5627dc0ae6\n\nImage 1: AI Detected\nhttps://www.pangram.com/history/images/25f0a861-372a-5b82-8930-e81c8f1f8997',
+			'ai',
+			false
+		],
+		[
+			'Text: Partially AI + image + short-text line',
+			'@surajgaud_ @itz_Lexieroy Text: Partially AI\nhttps://www.pangram.com/history/372c8313-0920-4171-a7c8-9ef3b905a2af\n\nImage 1: Likely AI\nhttps://www.pangram.com/history/images/d4481c4d-def3-50b2-82a8-07ad22d93ac4\n\nShort text may reduce accuracy.',
+			'mix',
+			true
+		],
+		[
+			'Text: No AI alone',
+			'@promptprxncess @Figure_robot Text: No AI\nhttps://www.pangram.com/history/b4f438cf-8e8b-4002-a1e7-c7805f6f4411',
+			'human',
+			false
+		],
+		[
+			'Text: Fully AI + "We also checked:" video',
+			'@lowkeyripper_ @0m_ethoc Text: Fully AI\nhttps://www.pangram.com/history/711f58ad-98d3-4ac4-a8d6-c09633ffec1e\n\nWe also checked:\nVideo 1: No AI\nhttps://www.pangram.com/history/video/f164818e-2f54-5c7c-ae08-bc6b6b1dec1f',
+			'ai',
+			false
+		]
+	];
+	for (const [name, text, label, disclaimer] of cases) {
+		test(name, () => {
+			const r = parseVerdictReply(text, []);
+			expect(r.kind).toBe('verdict');
+			if (r.kind === 'verdict') {
+				expect(r.label).toBe(label);
+				expect(r.shortTextDisclaimer).toBe(disclaimer);
+				expect(r.historyUuid).toBe(text.match(/history\/([0-9a-f-]{36})/)![1]);
+			}
+		});
+	}
+
+	test('photo + video only is media', () => {
+		const r = parseVerdictReply(
+			'@bonni3vert Photo 1: No AI\nhttps://www.pangram.com/history/images/163d22ff-245a-5e31-bd87-1081a72b441b\n\nPhoto 2: No AI\nhttps://www.pangram.com/history/images/e03e5ab1-ff86-587d-b6d2-306047feadd5\n\nVideo 1: No AI\nhttps://www.pangram.com/history/video/a7962dc4-5468-56de-bb0a-fffa1a9878e8',
+			[]
+		);
+		expect(r).toEqual({ kind: 'media' });
+	});
+
+	test('image + "We also checked:" image only is media', () => {
+		const r = parseVerdictReply(
+			'@thkostolansky @jam3scampbell Image 2: AI Detected\nhttps://www.pangram.com/history/images/15e35914-b237-51ad-a77f-19e96d118f5b\n\nWe also checked:\nImage 1: No AI\nhttps://www.pangram.com/history/images/08f11bd4-cce9-51bb-b7f5-c9970c73bb8f',
+			[]
+		);
+		expect(r).toEqual({ kind: 'media' });
+	});
+
+	test('unknown Text: label is quarantined, not guessed', () => {
+		const r = parseVerdictReply('@a Text: Mostly AI\nhttps://www.pangram.com/history/10213e1e-b540-438d-b5ec-ae5627dc0ae6', []);
 		expect(r.kind).toBe('unrecognized');
 	});
 });

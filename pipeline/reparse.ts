@@ -11,7 +11,7 @@
  * then deleted from quarantine. If the tweet can no longer be fetched, the row
  * is built from the stored text alone: tagger = the handle the reply addresses
  * first, time from the snowflake id, no history uuid. Rows that now parse as
- * image-only checks are deleted (excluded by decision, not drift). Everything
+ * image/video-only checks are deleted (excluded by decision, not drift). Everything
  * else stays quarantined.
  */
 import { boolArg, requireEnv } from './lib/cli';
@@ -55,7 +55,7 @@ async function main() {
 
 	const rows = await d1.query<{ tweet_id: string; raw_text: string }>('SELECT tweet_id, raw_text FROM quarantine');
 	const nowVerdict = rows.filter((r) => parseVerdictReply(r.raw_text, []).kind === 'verdict');
-	const nowImage = rows.filter((r) => parseVerdictReply(r.raw_text, []).kind === 'image');
+	const nowMedia = rows.filter((r) => parseVerdictReply(r.raw_text, []).kind === 'media');
 
 	// Re-fetch for enrichment; the live tweet's expanded urls also recover the history uuid.
 	const live = new Map((await api.tweetsByIds(nowVerdict.map((r) => r.tweet_id))).map((t) => [t.id, t]));
@@ -74,7 +74,7 @@ async function main() {
 	const resolved = await hydrateAndResolve(api, pending);
 
 	console.log(
-		`Quarantine: ${rows.length} row(s). ${resolved.length} now parse as verdicts (${fallbacks} from stored text only), ${nowImage.length} as image-only checks; ${rows.length - resolved.length - nowImage.length} stay quarantined.`
+		`Quarantine: ${rows.length} row(s). ${resolved.length} now parse as verdicts (${fallbacks} from stored text only), ${nowMedia.length} as image/video-only checks; ${rows.length - resolved.length - nowMedia.length} stay quarantined.`
 	);
 	if (dryRun) {
 		printRows(resolved, 50);
@@ -83,7 +83,7 @@ async function main() {
 	}
 
 	await writeVerdicts(d1, resolved, Math.floor(Date.now() / 1000));
-	const clear = [...resolved.map((r) => r.verdictTweetId), ...nowImage.map((r) => r.tweet_id)];
+	const clear = [...resolved.map((r) => r.verdictTweetId), ...nowMedia.map((r) => r.tweet_id)];
 	for (let i = 0; i < clear.length; i += CHUNK) {
 		const chunk = clear.slice(i, i + CHUNK);
 		await d1.query(`DELETE FROM quarantine WHERE tweet_id IN (${chunk.map(() => '?').join(', ')})`, chunk);

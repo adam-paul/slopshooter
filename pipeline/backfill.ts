@@ -108,7 +108,7 @@ async function main() {
 	const pending: PendingVerdict[] = [];
 	const quarantined: Quarantined[] = [];
 	let fetched = 0;
-	let images = 0;
+	let media = 0;
 	let skipped = 0;
 	for (const t of await api.tweetsByIds(todo)) {
 		if (t.authorHandle && t.authorHandle.toLowerCase() !== BOT_HANDLE) continue;
@@ -116,7 +116,7 @@ async function main() {
 		const parsed = parseVerdictReply(t.text, t.expandedUrls);
 		if (parsed.kind === 'verdict') pending.push({ tweet: t, parsed });
 		else if (parsed.kind === 'unrecognized') quarantined.push({ tweet: t, reason: parsed.reason });
-		else if (parsed.kind === 'image') images++;
+		else if (parsed.kind === 'media') media++;
 		else skipped++;
 	}
 
@@ -130,7 +130,7 @@ async function main() {
 		printRows(rows);
 	}
 	console.log(
-		`Wayback: ${fetched} bot tweets hydrated, ${pending.length} verdicts, ${quarantined.length} quarantined, ${images} image-only excluded, ${skipped} non-verdict${d1 ? `, ${upserted} upserted` : ' (dry run — nothing written)'}`
+		`Wayback: ${fetched} bot tweets hydrated, ${pending.length} verdicts, ${quarantined.length} quarantined, ${media} image/video-only excluded, ${skipped} non-verdict${d1 ? `, ${upserted} upserted` : ' (dry run — nothing written)'}`
 	);
 	logDriftWarning(quarantined.length);
 }

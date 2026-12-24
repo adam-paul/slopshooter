@@ -11,22 +11,23 @@ export type ParseResult =
 			shortTextDisclaimer: boolean;
 	  }
 	| { kind: 'unrecognized'; reason: string }
-	/** Image-only check. Excluded from scoring by decision (2026-12-20), not drift. */
-	| { kind: 'image' }
+	/** Image/video-only check. Excluded from scoring by decision (2026-12-20), not drift. */
+	| { kind: 'media' }
 	| { kind: 'not-verdict' };
 
 const HISTORY_URL_RE = /pangram\.com\/history\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
-const IMAGE_HISTORY_RE = /pangram\.com\/history\/images\/[0-9a-fA-F-]{36}/;
+const MEDIA_HISTORY_RE = /pangram\.com\/history\/(?:images|video)\/[0-9a-fA-F-]{36}/;
 
 /**
- * Image checks (since ~2026-09-22; Pangram Image 1.0) are one line per image,
- * either "Pangram classified this image as Likely AI. Confidence: Medium." or,
- * for several images, "Image 3: Partially AI". They link history/images/{uuid},
+ * Media checks are one line per image or video: "Pangram classified this image
+ * as Likely AI. Confidence: Medium." (since ~2026-09-22), "Image 3: Partially AI",
+ * and since ~2026-12-22 also "Photo 1: No AI" / "Video 1: No AI", sometimes under
+ * a "We also checked:" line. They link history/images/{uuid} or history/video/{uuid},
  * which HISTORY_URL_RE deliberately does not match. A reply may carry a text
- * verdict plus image lines; the image lines are stripped and the text verdict
- * stands. Image verdicts themselves are excluded from the site.
+ * verdict plus media lines; the media lines are stripped and the text verdict
+ * stands. Media verdicts themselves are excluded from the site.
  */
-const IMAGE_LINE_RE = /^(?:Pangram classified this image as [^\n]+|Image \d+: [^\n]+)$/gm;
+const MEDIA_LINE_RE = /^(?:Pangram classified this image as [^\n]+|(?:Image|Photo|Video) \d+: [^\n]+|We also checked:)$/gm;
 const URL_LINE_RE = /^\s*https?:\/\/\S+\s*$/gm;
 
 /**
@@ -44,11 +45,18 @@ const URL_LINE_RE = /^\s*https?:\/\/\S+\s*$/gm;
  *                  "We believe this text is mainly AI, with some human-written content."
  *                  (note: no "that" in the graded-mix variant, observed 2026-08-08)
  *   Dec 2026:      "We believe that this entire text is AI-assisted."
+ *   ~2026-12-22:   "Text: Fully AI" / "Text: Partially AI" / "Text: No AI", one line,
+ *                  link on the next. Pangram's own labels for these: AI / Mixed / Human
+ *                  ("Fully AI" also covers checks the sentence era worded "mainly AI…").
  *
  * ORDER MATTERS: mixed-verdict patterns must precede the plain AI pattern, or
  * "AI-assisted, but not fully AI-generated" would be misread as 'ai'.
  */
 const TEMPLATES: Array<{ re: RegExp; label: VerdictLabel }> = [
+	// Compact label era (~2026-12-22). Mix first, per the ordering rule.
+	{ re: /^Text: Partially AI\b/, label: 'mix' },
+	{ re: /^Text: Fully AI\b/, label: 'ai' },
+	{ re: /^Text: No AI\b/, label: 'human' },
 	// The mixed-verdict family is generalized: live data (198 quarantined rows,
 	// 2026-08-09 backfill) showed the bot grades blends along several axes —
 	// "a mix of <components> content", "<mainly|primarily> X with some Y content
@@ -77,8 +85,9 @@ const IMAGE_PREFIX_RE = /^Extracted [\d,]+ words? from the image\.\s*/;
 // Observed live 2026-08-08 (tweet 2086150647448031518): the bot also extracts
 // article text from URLs — "Extracted 5296 words from the link."
 const LINK_PREFIX_RE = /^Extracted [\d,]+ words? from the link\.\s*/;
-// Aug 2026: "Disclaimer: For text under 75 words, …"; by Dec 2026: "Text under 100 words may be less accurate."
-const DISCLAIMER_RE = /Disclaimer: For text under \d+ words|Text under \d+ words may be less accurate/;
+// Aug 2026: "Disclaimer: For text under 75 words, …"; by Dec 2026: "Text under 100 words may
+// be less accurate."; from ~2026-12-22: "Short text may reduce accuracy."
+const DISCLAIMER_RE = /Disclaimer: For text under \d+ words|Text under \d+ words may be less accurate|Short text may reduce accuracy/;
 
 /**
  * Classify one @pangram reply.
@@ -87,7 +96,7 @@ const DISCLAIMER_RE = /Disclaimer: For text under \d+ words|Text under \d+ words
  * - 'unrecognized':  links a pangram.com/history page but matches no template —
  *                    this is the FORMAT-DRIFT ALARM; callers must quarantine it,
  *                    never drop it.
- * - 'image':         image-only check (no text verdict); excluded by decision.
+ * - 'media':         image/video-only check (no text verdict); excluded by decision.
  * - 'not-verdict':   manual/announcement tweet; safe to ignore.
  */
 export function parseVerdictReply(text: string, expandedUrls: string[] = []): ParseResult {
@@ -101,8 +110,8 @@ export function parseVerdictReply(text: string, expandedUrls: string[] = []): Pa
 	// and the bare link lines that follow them, so a text verdict that comes
 	// after an image line still matches the start-anchored templates.
 	const replyBody = text.replace(/^(?:@\w{1,15}\s+)+/, '').trim();
-	const hasImageLines = new RegExp(IMAGE_LINE_RE.source, 'm').test(replyBody);
-	let body = replyBody.replace(IMAGE_LINE_RE, '').replace(URL_LINE_RE, '').trim();
+	const hasMediaLines = new RegExp(MEDIA_LINE_RE.source, 'm').test(replyBody);
+	let body = replyBody.replace(MEDIA_LINE_RE, '').replace(URL_LINE_RE, '').trim();
 
 	let truncated = false;
 	let fromImage = false;
@@ -146,11 +155,11 @@ export function parseVerdictReply(text: string, expandedUrls: string[] = []): Pa
 	if (historyUuid !== null) {
 		return { kind: 'unrecognized', reason: 'history link present but no known verdict template' };
 	}
-	const hasImageLink = [...expandedUrls, text].some((c) => IMAGE_HISTORY_RE.test(c ?? ''));
-	if (hasImageLines && body === '') return { kind: 'image' };
-	if (hasImageLines || hasImageLink) {
-		// An image link with wording we don't know is drift too: quarantine it.
-		return { kind: 'unrecognized', reason: 'image history link present but no known image-check wording' };
+	const hasMediaLink = [...expandedUrls, text].some((c) => MEDIA_HISTORY_RE.test(c ?? ''));
+	if (hasMediaLines && body === '') return { kind: 'media' };
+	if (hasMediaLines || hasMediaLink) {
+		// A media link with wording we don't know is drift too: quarantine it.
+		return { kind: 'unrecognized', reason: 'media history link present but no known media-check wording' };
 	}
 	return { kind: 'not-verdict' };
 }
